@@ -1,7 +1,7 @@
--- JISIONIA HUB - Aim POV + ESP Box
--- For Roblox Studio experiences you own.
--- Tag NPC Models with CollectionService tag: AimTarget
--- Place this LocalScript in StarterPlayer > StarterPlayerScripts.
+-- JISIONIA HUB - Aim POV + ESP Box (Bản hoàn chỉnh)
+-- Dành cho Roblox Studio experiences bạn sở hữu.
+-- Gắn tag "AimTarget" cho NPC Model bằng CollectionService.
+-- Đặt LocalScript này trong StarterPlayer > StarterPlayerScripts.
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -38,3 +38,160 @@ gui.ResetOnSpawn = false
 gui.IgnoreGuiInset = true
 gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 gui.Parent = playerGui
+
+-- FOV Circle
+local fovCircle = Instance.new("Frame")
+fovCircle.Name = "FOVCircle"
+fovCircle.Size = UDim2.new(0, CONFIG.FOV_RADIUS * 2, 0, CONFIG.FOV_RADIUS * 2)
+fovCircle.Position = UDim2.new(0.5, -CONFIG.FOV_RADIUS, 0.5, -CONFIG.FOV_RADIUS)
+fovCircle.BackgroundTransparency = 1
+fovCircle.BorderSizePixel = 2
+fovCircle.BorderColor3 = CONFIG.FOV_COLOR
+fovCircle.Visible = state.fovEnabled
+fovCircle.Parent = gui
+
+-- Hàm tạo ESP box cho một mục tiêu
+local function createESP(target)
+    local box = Instance.new("Frame")
+    box.Name = "ESP_" .. target.Name
+    box.BackgroundTransparency = 1
+    box.BorderSizePixel = 2
+    box.BorderColor3 = CONFIG.BOX_COLOR
+    box.Visible = false
+    box.Parent = gui
+
+    local label = Instance.new("TextLabel")
+    label.Name = "Label"
+    label.Size = UDim2.new(1, 0, 0, 20)
+    label.Position = UDim2.new(0, 0, -1, 0)
+    label.BackgroundTransparency = 1
+    label.TextColor3 = CONFIG.TARGET_COLOR
+    label.TextStrokeTransparency = 0.5
+    label.Font = Enum.Font.GothamBold
+    label.TextSize = 14
+    label.Text = target.Name
+    label.Parent = box
+
+    visuals[target] = box
+    return box
+end
+
+-- Hàm cập nhật vị trí ESP box
+local function updateESP(target, box)
+    local camera = Workspace.CurrentCamera
+    if not camera then return end
+
+    local part = target:FindFirstChild(CONFIG.AIM_PART) or target:FindFirstChildWhichIsA("BasePart")
+    if not part then
+        box.Visible = false
+        return
+    end
+
+    local screenPos, onScreen = camera:WorldToViewportPoint(part.Position)
+    if not onScreen then
+        box.Visible = false
+        return
+    end
+
+    local distance = (camera.CFrame.Position - part.Position).Magnitude
+    local size = 1000 / distance -- kích thước box tỉ lệ nghịch với khoảng cách
+
+    box.Size = UDim2.new(0, size, 0, size * 1.8)
+    box.Position = UDim2.new(0, screenPos.X - size / 2, 0, screenPos.Y - size * 0.9)
+    box.Visible = state.espEnabled
+end
+
+-- Hàm tìm mục tiêu gần tâm nhất trong FOV
+local function getTarget()
+    local camera = Workspace.CurrentCamera
+    if not camera then return nil end
+
+    local center = Vector2.new(camera.ViewportSize.X / 2, camera.ViewportSize.Y / 2)
+    local bestTarget = nil
+    local bestDist = CONFIG.FOV_RADIUS
+
+    for _, model in ipairs(CollectionService:GetTagged(CONFIG.TARGET_TAG)) do
+        if not model:IsA("Model") then continue end
+        local part = model:FindFirstChild(CONFIG.AIM_PART)
+        if not part then continue end
+
+        local screenPos, onScreen = camera:WorldToViewportPoint(part.Position)
+        if not onScreen then continue end
+
+        local dist = (Vector2.new(screenPos.X, screenPos.Y) - center).Magnitude
+        if dist < bestDist then
+            bestDist = dist
+            bestTarget = model
+        end
+    end
+
+    return bestTarget
+end
+
+-- Hàm aim camera về phía mục tiêu
+local function aimAt(target)
+    local camera = Workspace.CurrentCamera
+    if not camera or not target then return end
+
+    local part = target:FindFirstChild(CONFIG.AIM_PART)
+    if not part then return end
+
+    local targetPos = part.Position
+    local currentCF = camera.CFrame
+    local direction = (targetPos - currentCF.Position).Unit
+    local targetCF = CFrame.lookAt(currentCF.Position, currentCF.Position + direction)
+
+    -- Làm mượt
+    local alpha = 1 - math.exp(-CONFIG.AIM_SMOOTHNESS * (1 / 60))
+    camera.CFrame = currentCF:Lerp(targetCF, alpha)
+end
+
+-- Xử lý input chuột phải
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+    if gameProcessed then return end
+    if input.UserInputType == Enum.UserInputType.MouseButton2 then
+        state.rightMouseDown = true
+    end
+end)
+
+UserInputService.InputEnded:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton2 then
+        state.rightMouseDown = false
+    end
+end)
+
+-- Vòng lặp chính
+RunService.RenderStepped:Connect(function()
+    local camera = Workspace.CurrentCamera
+    if not camera then return end
+
+    -- Cập nhật FOV circle
+    fovCircle.Visible = state.fovEnabled
+    fovCircle.Position = UDim2.new(0.5, -CONFIG.FOV_RADIUS, 0.5, -CONFIG.FOV_RADIUS)
+
+    -- Cập nhật ESP cho tất cả mục tiêu
+    for _, model in ipairs(CollectionService:GetTagged(CONFIG.TARGET_TAG)) do
+        if not visuals[model] then
+            createESP(model)
+        end
+        if visuals[model] then
+            updateESP(model, visuals[model])
+        end
+    end
+
+    -- Xóa ESP của các model không còn tag
+    for model, box in pairs(visuals) do
+        if not CollectionService:HasTag(model, CONFIG.TARGET_TAG) then
+            box:Destroy()
+            visuals[model] = nil
+        end
+    end
+
+    -- Aim nếu đang giữ chuột phải và aimEnabled
+    if state.aimEnabled and state.rightMouseDown then
+        local target = getTarget()
+        if target then
+            aimAt(target)
+        end
+    end
+end)
